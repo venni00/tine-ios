@@ -1,0 +1,103 @@
+
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Setup Emscripten
+        uses: emscripten-core/setup-emsdk@v14
+        with:
+          version: 4.0.20
+
+      - name: Install XcodeGen
+        run: |
+          command -v xcodegen || brew install xcodegen
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Generate iOS project
+        run: npx tauri ios init --ci --verbose
+
+      - name: Prepare Tine iOS project
+        run: npm run ios:prepare-project
+
+      - name: Build unsigned iOS archive
+        run: |
+          npx tauri ios build \
+            --target aarch64 \
+            --no-sign \
+            --archive-only \
+            --ci
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP_PATH=$(find src-tauri/gen/apple \
+            -type d \
+            -path '*/Products/Applications/*.app' \
+            -print -quit)
+
+          if [ -z "$APP_PATH" ]; then
+            echo "iOS application bundle not found"
+            exit 1
+          fi
+
+          echo "Found application: $APP_PATH"
+
+          mkdir -p artifacts/Payload
+
+          ditto "$APP_PATH" \
+            "artifacts/Payload/$(basename "$APP_PATH")"
+
+          cd artifacts
+
+          zip -qry Tine-unsigned.ipa Payload
+
+          rm -rf Payload
+
+          ls -lh Tine-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tine-unsigned-iOS
+          path: artifacts/Tine-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
